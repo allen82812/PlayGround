@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iNO 體重計連線</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f7f6,#0e1614);--card:light-dark(#fff,#16211e);--ink:light-dark(#10201c,#e6efec);--mute:light-dark(#5b6b67,#93a5a0);--ac:#0f9d7a;--ac2:#e0115f;--line:light-dark(#dde6e3,#25332f)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:720px;margin:auto;padding:16px}
+h1{font-size:26px;margin:8px 0 4px}h2{font-size:18px;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:14px 0}
+button{font:inherit;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ac);color:#fff;font-weight:700;cursor:pointer}
+button.ghost{background:transparent;color:var(--ac);border:1.5px solid var(--ac)}
+button:disabled{opacity:.45}
+input{font:inherit;font-size:16px;min-height:44px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:110px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.mute{color:var(--mute);font-size:14px}
+.big{font-size:64px;font-weight:800;line-height:1.05;font-variant-numeric:tabular-nums}
+.ok{color:var(--ac)}.warn{color:var(--ac2)}
+pre{background:var(--bg);border-radius:10px;padding:10px;max-height:220px;overflow:auto;font-size:12px;margin:8px 0 0}
+table{width:100%;border-collapse:collapse}td,th{padding:8px 4px;border-bottom:1px solid var(--line);text-align:left}
+td button{min-height:34px;padding:0 10px;background:transparent;color:var(--ac2);border:1px solid var(--ac2)}
+svg{width:100%;height:180px;display:block}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>iNO 體重計連線</h1>
+<div class="mute">取代已下架的 iNO Health。資料只存在這台裝置的瀏覽器裡。</div>
+
+<section class="card">
+  <div class="row">
+    <button id="bConn">連線體重計</button>
+    <button id="bDis" class="ghost" disabled>中斷</button>
+  </div>
+  <div id="st" class="mute" style="margin-top:8px">先用腳輕踩體重計讓它亮起來，再按「連線體重計」。</div>
+  <div style="margin-top:12px"><span id="w" class="big">--.-</span> <span style="font-size:22px">kg</span></div>
+  <div id="ws" class="mute">等待資料…</div>
+  <div class="row" style="margin-top:10px">
+    <button id="bSave" class="ghost" disabled>手動儲存這筆</button>
+    <label class="mute"><input type="checkbox" id="auto" checked style="width:auto;min-height:auto"> 數值穩定後自動儲存</label>
+  </div>
+</section>
+
+<section class="card">
+  <h2>第一次使用：校正</h2>
+  <div class="mute">體重計的資料格式沒有公開，所以第一次要教程式看懂。站上去、等體重計螢幕上數字定住後，把螢幕上的數字打進來按「校正」。之後就會自動解讀。</div>
+  <div class="row" style="margin-top:10px">
+    <input id="cal" type="number" step="0.1" placeholder="例 68.4">
+    <button id="bCal">校正</button>
+    <button id="bReset" class="ghost">清除校正</button>
+  </div>
+  <div id="calSt" class="mute" style="margin-top:8px"></div>
+</section>
+
+<section class="card">
+  <h2>紀錄</h2>
+  <div class="row">
+    <span class="mute">身高</span><input id="ht" type="number" placeholder="cm"><span class="mute">（算 BMI 用）</span>
+  </div>
+  <svg id="chart"></svg>
+  <table><thead><tr><th>時間</th><th>體重</th><th>BMI</th><th></th></tr></thead><tbody id="tb"></tbody></table>
+  <div class="row" style="margin-top:10px">
+    <input id="mw" type="number" step="0.1" placeholder="手動輸入"><button id="bAdd" class="ghost">新增</button>
+    <button id="bCsv" class="ghost">匯出 CSV</button>
+  </div>
+</section>
+
+<details class="card">
+  <summary>技術紀錄（原始藍牙封包）</summary>
+  <pre id="log"></pre>
+</details>
+</main>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let recs=store.get('ino_recs',[]), rule=store.get('ino_rule',null), dev=null, pkts=[], hist=[], savedAt=0, cur=null;
+$('ht').value=store.get('ino_ht','');
+
+// 常見體重計藍牙服務（含標準 Weight Scale 與各家常用自訂服務）
+const SV=[0x181d,0x181b,0x180a,0x180f,0xffe0,0xfff0,0xffb0,0xffa0,0xffc0,0xffd0,0xfee7,0xff00,0xffe5,0x1910,
+ '0000ffe0-0000-1000-8000-00805f9b34fb','6e400001-b5a3-f393-e0a9-e50e24dcca9e','0000fe00-0000-1000-8000-00805f9b34fb'];
+
+const hex=a=>[...a].map(b=>b.toString(16).padStart(2,'0')).join(' ');
+function log(s){const l=$('log');l.textContent=(new Date().toLocaleTimeString()+'  '+s+'\n'+l.textContent).slice(0,20000)}
+const st=s=>$('st').textContent=s;
+
+$('bConn').onclick=async()=>{
+  if(!navigator.bluetooth){st('這個瀏覽器不支援藍牙網頁連線。請用電腦或 Android 的 Chrome / Edge 開啟，iPhone 請用 Bluefy 瀏覽器。');return}
+  try{
+    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SV});
+    dev.addEventListener('gattserverdisconnected',()=>{st('已中斷。要再量就重新連線。');$('bDis').disabled=true});
+    st('連線中：'+(dev.name||'未命名裝置'));
+    const g=await dev.gatt.connect();
+    const svcs=await g.getPrimaryServices();let n=0;
+    for(const s of svcs){
+      log('服務 '+s.uuid);
+      for(const c of await s.getCharacteristics()){
+        const p=c.properties;log('  特徵 '+c.uuid+(p.notify?' notify':'')+(p.indicate?' indicate':'')+(p.write?' write':''));
+        if(p.notify||p.indicate){try{await c.startNotifications();c.addEventListener('characteristicvaluechanged',e=>onData(c.uuid,new Uint8Array(e.target.value.buffer)));n++}catch(e){log('  訂閱失敗 '+e.message)}}
+      }
+    }
+    $('bDis').disabled=false;
+    st(n?'已連線「'+(dev.name||'體重計')+'」，請站上去。':'已連線，但沒找到可接收的通道。請打開下方技術紀錄截圖給我。');
+  }catch(e){st('連線失敗：'+e.message)}
+};
+$('bDis').onclick=()=>{try{dev&&dev.gatt.disconnect()}catch(e){}};
+
+function u16(a,i,le){return le?a[i]|a[i+1]<<8:a[i]<<8|a[i+1]}
+
+function decode(uuid,a){
+  // 標準 Weight Measurement 0x2A9D
+  if(uuid.startsWith('00002a9d')){const kg=!(a[0]&1);const v=u16(a,1,true);return kg?v*0.005:v*0.01*0.4536}
+  // 標準 Body Composition 0x2A9C（若含體重）
+  if(uuid.startsWith('00002a9c')){/* 欄位多變，交給校正 */}
+  if(rule&&a.length>rule.off+1&&a[0]===rule.h&&(rule.len==null||a.length===rule.len)){
+    return u16(a,rule.off,rule.le)/rule.div;
+  }
+  return null;
+}
+
+function onData(uuid,a){
+  log(uuid.slice(4,8)+'  ['+a.length+'] '+hex(a));
+  pkts.push({uuid,a});if(pkts.length>60)pkts.shift();
+  const v=decode(uuid,a);
+  if(v==null||v<2||v>250){if(!rule)$('ws').textContent='收到資料了，但還沒校正。請先做下面的校正。';return}
+  show(Math.round(v*10)/10);
+}
+
+function show(v){
+  cur=v;$('w').textContent=v.toFixed(1);$('bSave').disabled=false;
+  hist.push({v,t:Date.now()});hist=hist.filter(h=>Date.now()-h.t<4000);
+  const stable=hist.length>=3&&hist.every(h=>h.v===v)&&v>5;
+  $('ws').innerHTML=stable?'<span class="ok">數值已穩定</span>':'測量中…';
+  if(stable&&$('auto').checked&&Date.now()-savedAt>60000){add(v);savedAt=Date.now();$('ws').innerHTML='<span class="ok">已自動儲存</span>'}
+}
+
+$('bCal').onclick=()=>{
+  const t=parseFloat($('cal').value);
+  if(!(t>5)){$('calSt').textContent='請輸入體重計螢幕上的數字。';return}
+  if(!pkts.length){$('calSt').textContent='還沒收到任何藍牙資料。請先連線並站上體重計。';return}
+  const divs=[10,100,20,200,1];let best=null;
+  for(let k=pkts.length-1;k>=0&&!best;k--){const a=pkts[k].a;
+    for(const div of divs)for(const le of [false,true])for(let off=0;off<a.length-1;off++){
+      const v=u16(a,off,le)/div;
+      if(Math.abs(v-t)<=0.15&&!best)best={h:a[0],off,le,div,len:a.length};
+    }}
+  if(!best){$('calSt').innerHTML='<span class="warn">找不到對應的數字。</span>請確認站上去時有連線，或打開「技術紀錄」截圖給 Claude 看。';return}
+  rule=best;store.set('ino_rule',rule);
+  $('calSt').innerHTML='<span class="ok">校正成功！</span>之後會自動解讀。（格式：開頭 0x'+best.h.toString(16)+'、位置 '+best.off+'、'+(best.le?'小端':'大端')+'、÷'+best.div+'）';
+  show(t);
+};
+$('bReset').onclick=()=>{rule=null;store.set('ino_rule',null);$('calSt').textContent='已清除校正。'};
+if(rule)$('calSt').innerHTML='<span class="ok">已完成校正</span>，直接連線量就好。';
+
+function add(v){recs.push({t:Date.now(),w:v});store.set('ino_recs',recs);render()}
+$('bSave').onclick=()=>{if(cur)add(cur)};
+$('bAdd').onclick=()=>{const v=parseFloat($('mw').value);if(v>5){add(v);$('mw').value=''}};
+$('ht').oninput=()=>{store.set('ino_ht',$('ht').value);render()};
+
+function bmi(w){const h=parseFloat($('ht').value)/100;return h>0?(w/h/h).toFixed(1):'—'}
+function fmt(t){const d=new Date(t);return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
+
+function render(){
+  $('tb').innerHTML=recs.map((r,i)=>[r,i]).reverse().map(([r,i])=>'<tr><td>'+fmt(r.t)+'</td><td><b>'+r.w.toFixed(1)+'</b></td><td>'+bmi(r.w)+'</td><td><button data-i="'+i+'">刪除</button></td></tr>').join('')||'<tr><td colspan="4" class="mute">還沒有紀錄</td></tr>';
+  draw();
+}
+$('tb').onclick=e=>{const i=e.target.dataset.i;if(i!=null){recs.splice(+i,1);store.set('ino_recs',recs);render()}};
+
+function draw(){
+  const s=$('chart'),W=s.clientWidth||600,H=180,p=28;const d=recs.slice(-60);
+  if(d.length<2){s.innerHTML='<text x="10" y="90" fill="currentColor" opacity=".5" font-size="14">兩筆以上紀錄就會出現趨勢圖</text>';return}
+  let mn=Math.min(...d.map(r=>r.w)),mx=Math.max(...d.map(r=>r.w));if(mx-mn<1){mn-=.5;mx+=.5}
+  const x=i=>p+i*(W-2*p)/(d.length-1),y=v=>H-p-(v-mn)/(mx-mn)*(H-2*p);
+  const pts=d.map((r,i)=>x(i)+','+y(r.w)).join(' ');
+  s.setAttribute('viewBox','0 0 '+W+' '+H);
+  s.innerHTML='<polyline points="'+pts+'" fill="none" stroke="#0f9d7a" stroke-width="2.5"/>'+
+   d.map((r,i)=>'<circle cx="'+x(i)+'" cy="'+y(r.w)+'" r="3" fill="#0f9d7a"/>').join('')+
+   '<text x="'+p+'" y="14" font-size="12" fill="currentColor" opacity=".6">'+mx.toFixed(1)+'</text><text x="'+p+'" y="'+(H-6)+'" font-size="12" fill="currentColor" opacity=".6">'+mn.toFixed(1)+'</text>';
+}
+const ro=new ResizeObserver(draw);ro.observe($('chart'));
+
+$('bCsv').onclick=()=>{
+  const csv='﻿時間,體重kg,BMI\n'+recs.map(r=>new Date(r.t).toLocaleString()+','+r.w+','+bmi(r.w)).join('\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='體重紀錄.csv';a.click();
+};
+render();
+}
+</script>
+</body>
+</html>
