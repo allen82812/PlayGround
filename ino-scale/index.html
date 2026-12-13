@@ -35,6 +35,7 @@ svg{width:100%;height:180px;display:block}
   <div class="row">
     <button id="bConn">連線體重計</button>
     <button id="bDis" class="ghost" disabled>中斷</button>
+    <button id="bAll" class="ghost">顯示全部裝置</button>
   </div>
   <div id="st" class="mute" style="margin-top:8px">先用腳輕踩體重計讓它亮起來，再按「連線體重計」。</div>
   <div style="margin-top:12px"><span id="w" class="big">--.-</span> <span style="font-size:22px">kg</span></div>
@@ -91,8 +92,11 @@ function log(s){const l=$('log');l.textContent=(new Date().toLocaleTimeString()+
 const st=s=>$('st').textContent=s;
 
 const es=e=>{if(e==null)return '未知錯誤';if(typeof e==='string')return e;return [e.name,e.message,e.code].filter(Boolean).join(' / ')||(()=>{try{return JSON.stringify(e)}catch(x){return String(e)}})()};
+const SCALE_FILTERS=[0x181d,0x181b,0xffe0,0xfff0,0xffb0,0xffa0,0xffc0,0xffd0,0xfee7].map(s=>({services:[s]}))
+  .concat(['iNO','INO','CB','QN','Chipsea','CS','Health','Scale','scale','Yolanda','SWAN','Body','BF','MI','ADV','Fit'].map(p=>({namePrefix:p})));
 async function pick(){
-  // 先用完整清單，失敗再用精簡清單，最後不帶服務清單
+  if(!showAll){try{return await navigator.bluetooth.requestDevice({filters:SCALE_FILTERS,optionalServices:SV})}catch(e){log('篩選模式：'+es(e));throw e}}
+  // 全部裝置：先用完整清單，失敗再用精簡清單，最後不帶服務清單
   const tries=[{acceptAllDevices:true,optionalServices:SV},
     {acceptAllDevices:true,optionalServices:[0x181d,0x181b,0xffe0,0xfff0,0xffb0]},
     {acceptAllDevices:true}];
@@ -106,6 +110,8 @@ async function services(g){
   for(const u of SV){try{out.push(await g.getPrimaryService(u))}catch(e){}}
   return out;
 }
+let showAll=false;
+$('bAll').onclick=()=>{showAll=true;$('bConn').onclick().finally(()=>showAll=false)};
 $('bConn').onclick=async()=>{
   if(!navigator.bluetooth){st('這個瀏覽器不支援藍牙網頁連線。請用電腦或 Android 的 Chrome / Edge 開啟，iPhone 請用 Bluefy 瀏覽器。');return}
   let step='選擇裝置';
