@@ -95,7 +95,7 @@ const st=s=>$('st').textContent=s;
 
 const es=e=>{if(e==null)return '未知錯誤';if(typeof e==='string')return e;return [e.name,e.message,e.code].filter(Boolean).join(' / ')||(()=>{try{return JSON.stringify(e)}catch(x){return String(e)}})()};
 const SCALE_FILTERS=[0x181d,0x181b,0xffe0,0xfff0,0xffb0,0xffa0,0xffc0,0xffd0,0xfee7].map(s=>({services:[s]}))
-  .concat(['iNO','INO','CB','QN','Chipsea','CS','Health','Scale','scale','Yolanda','SWAN','Body','BF','MI','ADV','Fit'].map(p=>({namePrefix:p})));
+  .concat(['As','AS','as','iNO','INO','CB','QN','Chipsea','CS','Health','Scale','scale','Yolanda','SWAN','Body','BF','MI','ADV','Fit'].map(p=>({namePrefix:p})));
 async function pick(){
   if(!showAll){try{return await navigator.bluetooth.requestDevice({filters:SCALE_FILTERS,optionalServices:SV})}catch(e){log('篩選模式：'+es(e));throw e}}
   // 全部裝置：先用完整清單，失敗再用精簡清單，最後不帶服務清單
