@@ -90,14 +90,35 @@ const hex=a=>[...a].map(b=>b.toString(16).padStart(2,'0')).join(' ');
 function log(s){const l=$('log');l.textContent=(new Date().toLocaleTimeString()+'  '+s+'\n'+l.textContent).slice(0,20000)}
 const st=s=>$('st').textContent=s;
 
+const es=e=>{if(e==null)return '未知錯誤';if(typeof e==='string')return e;return [e.name,e.message,e.code].filter(Boolean).join(' / ')||(()=>{try{return JSON.stringify(e)}catch(x){return String(e)}})()};
+async function pick(){
+  // 先用完整清單，失敗再用精簡清單，最後不帶服務清單
+  const tries=[{acceptAllDevices:true,optionalServices:SV},
+    {acceptAllDevices:true,optionalServices:[0x181d,0x181b,0xffe0,0xfff0,0xffb0]},
+    {acceptAllDevices:true}];
+  let last;
+  for(const o of tries){try{return await navigator.bluetooth.requestDevice(o)}catch(e){last=e;log('選擇裝置失敗：'+es(e));if(/NotFound|cancel|取消/i.test(es(e)))break}}
+  throw last;
+}
+async function services(g){
+  try{const s=await g.getPrimaryServices();if(s&&s.length)return s}catch(e){log('列出全部服務失敗：'+es(e)+'，改逐一嘗試')}
+  const out=[];
+  for(const u of SV){try{out.push(await g.getPrimaryService(u))}catch(e){}}
+  return out;
+}
 $('bConn').onclick=async()=>{
   if(!navigator.bluetooth){st('這個瀏覽器不支援藍牙網頁連線。請用電腦或 Android 的 Chrome / Edge 開啟，iPhone 請用 Bluefy 瀏覽器。');return}
+  let step='選擇裝置';
   try{
-    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SV});
+    dev=await pick();
     dev.addEventListener('gattserverdisconnected',()=>{st('已中斷。要再量就重新連線。');$('bDis').disabled=true});
-    st('連線中：'+(dev.name||'未命名裝置'));
+    log('已選擇：'+(dev.name||'未命名')+' id='+dev.id);
+    step='連線';st('連線中：'+(dev.name||'未命名裝置'));
     const g=await dev.gatt.connect();
-    const svcs=await g.getPrimaryServices();let n=0;
+    step='讀取服務';
+    const svcs=await services(g);let n=0;
+    log('找到服務數：'+svcs.length);
+    step='訂閱資料';
     for(const s of svcs){
       log('服務 '+s.uuid);
       for(const c of await s.getCharacteristics()){
@@ -107,7 +128,7 @@ $('bConn').onclick=async()=>{
     }
     $('bDis').disabled=false;
     st(n?'已連線「'+(dev.name||'體重計')+'」，請站上去。':'已連線，但沒找到可接收的通道。請打開下方技術紀錄截圖給我。');
-  }catch(e){st('連線失敗：'+e.message)}
+  }catch(e){st('「'+step+'」這一步失敗：'+es(e));log('錯誤（'+step+'）：'+es(e))}
 };
 $('bDis').onclick=()=>{try{dev&&dev.gatt.disconnect()}catch(e){}};
 
