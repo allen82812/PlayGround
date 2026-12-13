@@ -94,22 +94,25 @@ function log(s){const l=$('log');l.textContent=(new Date().toLocaleTimeString()+
 const st=s=>$('st').textContent=s;
 
 const es=e=>{if(e==null)return '未知錯誤';if(typeof e==='string')return e;return [e.name,e.message,e.code].filter(Boolean).join(' / ')||(()=>{try{return JSON.stringify(e)}catch(x){return String(e)}})()};
-const SCALE_FILTERS=[0x181d,0x181b,0xffe0,0xfff0,0xffb0,0xffa0,0xffc0,0xffd0,0xfee7].map(s=>({services:[s]}))
-  .concat(['As','AS','as','iNO','INO','CB','QN','Chipsea','CS','Health','Scale','scale','Yolanda','SWAN','Body','BF','MI','ADV','Fit'].map(p=>({namePrefix:p})));
+const full=n=>typeof n==='number'?'0000'+n.toString(16).padStart(4,'0')+'-0000-1000-8000-00805f9b34fb':n.toLowerCase();
+const SVF=SV.map(full), SHORT=[0x181d,0x181b,0xffe0,0xfff0,0xffb0].map(full);
 async function pick(){
-  if(!showAll){try{return await navigator.bluetooth.requestDevice({filters:SCALE_FILTERS,optionalServices:SV})}catch(e){log('篩選模式：'+es(e));throw e}}
-  // 全部裝置：先用完整清單，失敗再用精簡清單，最後不帶服務清單
-  const tries=[{acceptAllDevices:true,optionalServices:SV},
-    {acceptAllDevices:true,optionalServices:[0x181d,0x181b,0xffe0,0xfff0,0xffb0]},
-    {acceptAllDevices:true}];
+  const sf=SHORT.map(u=>({services:[u]}));
+  const nf=['iNO','QN','Chipsea','Health','Scale','Body','BF'].map(p=>({namePrefix:p}));
+  const filtered=[{filters:sf.concat(nf),optionalServices:SVF},{filters:sf,optionalServices:SVF},{filters:sf}];
+  const all=[{acceptAllDevices:true,optionalServices:SVF},{acceptAllDevices:true,optionalServices:SHORT},{acceptAllDevices:true}];
+  const tries=showAll?all:filtered.concat(all);
   let last;
-  for(const o of tries){try{return await navigator.bluetooth.requestDevice(o)}catch(e){last=e;log('選擇裝置失敗：'+es(e));if(/NotFound|cancel|取消/i.test(es(e)))break}}
+  for(let i=0;i<tries.length;i++){
+    try{return await navigator.bluetooth.requestDevice(tries[i])}
+    catch(e){last=e;const m=es(e);log('嘗試 '+(i+1)+' 失敗：'+m);if(/NotFound|cancel|取消|User/i.test(m))break}
+  }
   throw last;
 }
 async function services(g){
   try{const s=await g.getPrimaryServices();if(s&&s.length)return s}catch(e){log('列出全部服務失敗：'+es(e)+'，改逐一嘗試')}
   const out=[];
-  for(const u of SV){try{out.push(await g.getPrimaryService(u))}catch(e){}}
+  for(const u of SVF){try{out.push(await g.getPrimaryService(u))}catch(e){}}
   return out;
 }
 let showAll=false;
