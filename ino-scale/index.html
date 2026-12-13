@@ -36,7 +36,9 @@ svg{width:100%;height:180px;display:block}
     <button id="bConn">連線體重計</button>
     <button id="bDis" class="ghost" disabled>中斷</button>
     <button id="bAll" class="ghost">顯示全部裝置</button>
+    <button id="bAdv">廣播模式</button>
   </div>
+  <div class="mute" style="margin-top:6px">連不上時用「廣播模式」：不用選裝置，按下後直接站上體重計。</div>
   <div id="st" class="mute" style="margin-top:8px">先用腳輕踩體重計讓它亮起來，再按「連線體重計」。</div>
   <div style="margin-top:12px"><span id="w" class="big">--.-</span> <span style="font-size:22px">kg</span></div>
   <div id="ws" class="mute">等待資料…</div>
@@ -136,11 +138,38 @@ $('bConn').onclick=async()=>{
     st(n?'已連線「'+(dev.name||'體重計')+'」，請站上去。':'已連線，但沒找到可接收的通道。請打開下方技術紀錄截圖給我。');
   }catch(e){st('「'+step+'」這一步失敗：'+es(e));log('錯誤（'+step+'）：'+es(e))}
 };
+// ── 廣播模式：體重計不給連線、直接廣播體重時用 ──
+let scan=null;const advLast={};let advSrc=0;
+function onAdv(e){
+  const id=e.device&&e.device.id||'?',name=e.device&&e.device.name||'';
+  const feed=(k,dv)=>{const a=new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength);const key='adv:'+id+':'+k;const h=hex(a);
+    if(advLast[key]===h){onData(key,a);return}
+    if(!advLast[key])advSrc++;advLast[key]=h;
+    log('廣播 '+(name||id.slice(0,8))+' '+k+' ['+a.length+'] '+h);onData(key,a)};
+  if(e.manufacturerData)e.manufacturerData.forEach((dv,cid)=>{if(cid!==0x004c&&cid!==0x0006)feed('m'+cid.toString(16),dv)});
+  if(e.serviceData)e.serviceData.forEach((dv,u)=>feed('s'+String(u).slice(4,8),dv));
+  $('ws').textContent='廣播接收中：附近 '+advSrc+' 個來源'+(rule?'':'。站上去等數字定住，再到下面校正。');
+}
+$('bAdv').onclick=async()=>{
+  if(!navigator.bluetooth){st('這個瀏覽器不支援藍牙。');return}
+  try{
+    if(scan&&scan.active){scan.stop();scan=null;$('bAdv').textContent='廣播模式';st('已停止廣播接收。');return}
+    if(navigator.bluetooth.requestLEScan){
+      navigator.bluetooth.removeEventListener('advertisementreceived',onAdv);
+      navigator.bluetooth.addEventListener('advertisementreceived',onAdv);
+      scan=await navigator.bluetooth.requestLEScan({acceptAllAdvertisements:true,keepRepeatedDevices:true});
+      $('bAdv').textContent='停止廣播';st('廣播接收中，請踩亮體重計並站上去。');
+    }else if(dev&&dev.watchAdvertisements){
+      dev.addEventListener('advertisementreceived',onAdv);await dev.watchAdvertisements();st('正在監聽選定裝置的廣播，請站上去。');
+    }else{st('這個瀏覽器不支援廣播接收。請截圖告訴 Claude。');log('requestLEScan 不存在')}
+  }catch(e){st('廣播模式失敗：'+es(e));log('廣播錯誤：'+es(e))}
+};
 $('bDis').onclick=()=>{try{dev&&dev.gatt.disconnect()}catch(e){}};
 
 function u16(a,i,le){return le?a[i]|a[i+1]<<8:a[i]<<8|a[i+1]}
 
 function decode(uuid,a){
+  if(rule&&rule.key&&uuid!==rule.key)return null;
   // 標準 Weight Measurement 0x2A9D
   if(uuid.startsWith('00002a9d')){const kg=!(a[0]&1);const v=u16(a,1,true);return kg?v*0.005:v*0.01*0.4536}
   // 標準 Body Composition 0x2A9C（若含體重）
@@ -152,8 +181,8 @@ function decode(uuid,a){
 }
 
 function onData(uuid,a){
-  log(uuid.slice(4,8)+'  ['+a.length+'] '+hex(a));
-  pkts.push({uuid,a});if(pkts.length>60)pkts.shift();
+  if(!uuid.startsWith('adv:'))log(uuid.slice(4,8)+'  ['+a.length+'] '+hex(a));
+  pkts.push({uuid,a,t:Date.now()});if(pkts.length>400)pkts.shift();
   const v=decode(uuid,a);
   if(v==null||v<2||v>250){if(!rule)$('ws').textContent='收到資料了，但還沒校正。請先做下面的校正。';return}
   show(Math.round(v*10)/10);
@@ -172,10 +201,13 @@ $('bCal').onclick=()=>{
   if(!(t>5)){$('calSt').textContent='請輸入體重計螢幕上的數字。';return}
   if(!pkts.length){$('calSt').textContent='還沒收到任何藍牙資料。請先連線並站上體重計。';return}
   const divs=[10,100,20,200,1];let best=null;
-  for(let k=pkts.length-1;k>=0&&!best;k--){const a=pkts[k].a;
+  const now=Date.now(),seen={};
+  for(const q of pkts)if(now-q.t<60000){const h=hex(q.a);(seen[q.uuid]=seen[q.uuid]||new Set()).add(h)}
+  const ok=q=>!q.uuid.startsWith('adv:')||(seen[q.uuid]&&seen[q.uuid].size>=2);
+  for(let k=pkts.length-1;k>=0&&!best;k--){if(!ok(pkts[k]))continue;const a=pkts[k].a,key=pkts[k].uuid.startsWith('adv:')?pkts[k].uuid:null;
     for(const div of divs)for(const le of [false,true])for(let off=0;off<a.length-1;off++){
       const v=u16(a,off,le)/div;
-      if(Math.abs(v-t)<=0.15&&!best)best={h:a[0],off,le,div,len:a.length};
+      if(Math.abs(v-t)<=0.15&&!best)best={h:a[0],off,le,div,len:a.length,key};
     }}
   if(!best){$('calSt').innerHTML='<span class="warn">找不到對應的數字。</span>請確認站上去時有連線，或打開「技術紀錄」截圖給 Claude 看。';return}
   rule=best;store.set('ino_rule',rule);
